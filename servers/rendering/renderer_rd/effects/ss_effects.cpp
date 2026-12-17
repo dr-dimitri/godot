@@ -31,10 +31,12 @@
 #include "ss_effects.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 using namespace RendererRD;
 
@@ -49,6 +51,9 @@ static _FORCE_INLINE_ void store_camera(const Projection &p_mtx, float *p_array)
 }
 
 SSEffects::SSEffects() {
+	compact_ssao_supported = RD::get_singleton()->texture_is_format_supported_for_usage(RD::DATA_FORMAT_R16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT) &&
+			RD::get_singleton()->sampler_is_format_supported_for_filter(RD::DATA_FORMAT_R16_SFLOAT, RD::SAMPLER_FILTER_LINEAR);
+	profile_ssao = OS::get_singleton()->get_cmdline_user_args().find("--ssao-profile") != nullptr;
 	singleton = this;
 
 	// Initialize depth buffer for screen space effects
@@ -262,11 +267,12 @@ SSEffects::SSEffects() {
 			ssao_modes.push_back("\n#define MODE_NON_SMART\n");
 			ssao_modes.push_back("\n#define MODE_SMART\n");
 			ssao_modes.push_back("\n#define MODE_HALF\n");
+			ssao_modes.push_back("\n#define MODE_COMPACT\n");
 
 			ssao.interleave_shader.initialize(ssao_modes);
 
 			ssao.interleave_shader_version = ssao.interleave_shader.version_create();
-			for (int i = SSAO_INTERLEAVE; i <= SSAO_INTERLEAVE_HALF; i++) {
+			for (int i = SSAO_INTERLEAVE; i <= SSAO_INTERLEAVE_COMPACT; i++) {
 				ssao.pipelines[pipeline].create_compute_pipeline(ssao.interleave_shader.version_get_shader(ssao.interleave_shader_version, i - SSAO_INTERLEAVE));
 				pipeline++;
 			}
@@ -1128,10 +1134,15 @@ void SSEffects::gather_ssao(RD::ComputeListID p_compute_list, const RID *p_ao_sl
 }
 
 void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, const SSAOSettings &p_settings) {
-	if (p_ssao_buffers.half_size != ssao_half_size) {
+	const bool compact = compact_ssao_supported && p_render_buffers->use_compact_ssao() && ssao_half_size && ssao_quality == RSE::ENV_SSAO_QUALITY_LOW;
+	if (p_ssao_buffers.half_size != ssao_half_size || p_ssao_buffers.compact != compact) {
+		if (profile_ssao) {
+			print_line("SSAO_LAYOUT", p_settings.full_screen_size, "compact", compact, "scissor", p_render_buffers->get_opaque_scissor());
+		}
 		p_render_buffers->clear_context(RB_SCOPE_SSAO);
 	}
 
+	p_ssao_buffers.compact = compact;
 	p_ssao_buffers.half_size = ssao_half_size;
 	if (ssao_half_size) {
 		p_ssao_buffers.buffer_width = (p_settings.full_screen_size.x + 3) / 4;
@@ -1156,7 +1167,7 @@ void SSEffects::ssao_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_DEINTERLEAVED_PONG, RD::DATA_FORMAT_R8G8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, full_size, 4 * view_count);
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_IMPORTANCE_MAP, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, half_size);
 	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_IMPORTANCE_PONG, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, half_size);
-	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1);
+	p_render_buffers->create_texture(RB_SCOPE_SSAO, RB_FINAL, compact ? RD::DATA_FORMAT_R16_SFLOAT : RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, compact ? full_size : p_settings.full_screen_size);
 }
 
 void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORenderBuffers &p_ssao_buffers, uint32_t p_view, RID p_normal_buffer, const Projection &p_projection, const SSAOSettings &p_settings) {
@@ -1179,6 +1190,11 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 		ao_pong_slices[i] = p_render_buffers->get_texture_slice(RB_SCOPE_SSAO, RB_DEINTERLEAVED_PONG, p_view * 4 + i, 0);
 	}
 
+	// Splitting the compute list perturbs timings. Only do it in a profiling run.
+	const bool profile = profile_ssao && RSG::utilities->capturing_timestamps;
+	if (profile) {
+		RENDER_TIMESTAMP("SSAO Gather");
+	}
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	memset(&ssao.gather_push_constant, 0, sizeof(SSAOGatherPushConstant));
 	/* FIRST PASS */
@@ -1345,6 +1361,11 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 		gather_ssao(compute_list, ao_deinterleaved_slices, p_settings, false, gather_uniform_set, importance_map_uniform_set);
 		RD::get_singleton()->draw_command_end_label(); // Gather SSAO
 	}
+	if (profile) {
+		RD::get_singleton()->compute_list_end();
+		RENDER_TIMESTAMP("SSAO Blur");
+		compute_list = RD::get_singleton()->compute_list_begin();
+	}
 
 	//	/* THIRD PASS */
 	//	// Blur
@@ -1411,7 +1432,11 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 
 	/* FOURTH PASS */
 	// Interleave buffers
-	// back to full size
+	if (profile) {
+		RD::get_singleton()->compute_list_end();
+		RENDER_TIMESTAMP("SSAO Interleave");
+		compute_list = RD::get_singleton()->compute_list_begin();
+	}
 	{
 		RD::get_singleton()->draw_command_begin_label("Interleave Buffers");
 		ssao.interleave_push_constant.inv_sharpness = 1.0 - p_settings.sharpness;
@@ -1423,7 +1448,7 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 
 		int interleave_pipeline = SSAO_INTERLEAVE_HALF;
 		if (ssao_quality == RSE::ENV_SSAO_QUALITY_LOW) {
-			interleave_pipeline = SSAO_INTERLEAVE;
+			interleave_pipeline = p_ssao_buffers.compact ? SSAO_INTERLEAVE_COMPACT : SSAO_INTERLEAVE;
 		} else if (ssao_quality >= RSE::ENV_SSAO_QUALITY_MEDIUM) {
 			interleave_pipeline = SSAO_INTERLEAVE_SMART;
 		}
@@ -1444,12 +1469,16 @@ void SSEffects::generate_ssao(Ref<RenderSceneBuffersRD> p_render_buffers, SSAORe
 
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &ssao.interleave_push_constant, sizeof(SSAOInterleavePushConstant));
 
-		RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_settings.full_screen_size.x, p_settings.full_screen_size.y, 1);
+		const Size2i size = p_ssao_buffers.compact ? Size2i(p_ssao_buffers.buffer_width, p_ssao_buffers.buffer_height) : p_settings.full_screen_size;
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, size.x, size.y, 1);
 		RD::get_singleton()->draw_command_end_label(); // Interleave
 	}
 	RD::get_singleton()->draw_command_end_label(); //SSAO
 	RD::get_singleton()->compute_list_end();
 
+	if (profile) {
+		RENDER_TIMESTAMP("SSAO Finish");
+	}
 	int zero[1] = { 0 };
 	RD::get_singleton()->buffer_update(ssao.importance_map_load_counter, 0, sizeof(uint32_t), &zero);
 }

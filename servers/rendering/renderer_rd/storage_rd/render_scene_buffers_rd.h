@@ -77,6 +77,9 @@ private:
 
 	// Our render target represents our final destination that we display on screen.
 	RID render_target;
+	// Frame-local requests from a PRE_OPAQUE compositor effect.
+	Rect2i opaque_scissor;
+	bool compact_ssao = false;
 	Size2i target_size = Size2i(0, 0);
 	uint32_t view_count = 1;
 
@@ -240,6 +243,14 @@ public:
 	_FORCE_INLINE_ RID get_render_target() const { return render_target; }
 	_FORCE_INLINE_ uint32_t get_view_count() const { return view_count; }
 	_FORCE_INLINE_ Size2i get_internal_size() const { return internal_size; }
+	void reset_frame_options() {
+		opaque_scissor = Rect2i();
+		compact_ssao = false;
+	}
+	void request_frame_options(const Size2i &p_size, const Rect2i &p_scissor, bool p_compact_ssao);
+	const Rect2i &get_opaque_scissor() const { return opaque_scissor; }
+	bool use_compact_ssao() const { return compact_ssao; }
+
 	_FORCE_INLINE_ Size2i get_target_size() const { return target_size; }
 	_FORCE_INLINE_ RSE::ViewportScaling3DMode get_scaling_3d_mode() const { return scaling_3d_mode; }
 	_FORCE_INLINE_ float get_fsr_sharpness() const { return fsr_sharpness; }

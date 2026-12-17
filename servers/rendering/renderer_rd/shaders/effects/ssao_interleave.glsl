@@ -24,7 +24,11 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+#ifdef MODE_COMPACT
+layout(r16f, set = 0, binding = 0) uniform restrict writeonly image2D dest_image;
+#else
 layout(r8, set = 0, binding = 0) uniform restrict writeonly image2D dest_image;
+#endif
 layout(set = 1, binding = 0) uniform sampler2DArray source_texture;
 
 layout(push_constant, std430) uniform Params {
@@ -47,6 +51,17 @@ vec4 unpack_edges(float p_packed_val) {
 
 void main() {
 	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
+#ifdef MODE_COMPACT
+	// Low averages four layers with identical UVs. Average before the
+	// linear clamp sample in Forward+ and retain sub-R8 precision.
+	if (all(lessThan(ssC, imageSize(dest_image)))) {
+		float ao = 0.0;
+		for (int layer = 0; layer < 4; layer++) {
+			ao += texelFetch(source_texture, ivec3(ssC, layer), 0).r;
+		}
+		imageStore(dest_image, ssC, vec4(ao * 0.25));
+	}
+#else
 	if (any(greaterThanEqual(ssC, ivec2(1.0 / params.pixel_size)))) { //too large, do nothing
 		return;
 	}
@@ -116,4 +131,5 @@ void main() {
 #endif
 	imageStore(dest_image, ivec2(gl_GlobalInvocationID.xy), vec4(avg));
 #endif
+#endif // MODE_COMPACT
 }

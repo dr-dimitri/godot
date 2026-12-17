@@ -34,6 +34,7 @@
 #include "core/config/project_settings.h"
 #include "core/math/geometry_2d.h"
 #include "core/math/transform_interpolator.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -1050,8 +1051,16 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 	PackedVector2Array points;
 
 	// Additional 2+2 vertices to antialias begin+end of the middle triangle strip.
-	colors.resize(polyline_point_count + ((p_antialiased && !loop) ? 4 : 0));
-	points.resize(polyline_point_count + ((p_antialiased && !loop) ? 4 : 0));
+	const int middle_size = polyline_point_count + ((p_antialiased && !loop) ? 4 : 0);
+	const int edge_size = polyline_point_count + (loop ? 0 : 5);
+	// The three consecutive, untextured strips of this single command
+	// necessarily share transform, clip, material, lighting and vertex layout.
+	const bool join = join_outlines && p_antialiased && point_count <= 4096;
+	const int left_start = middle_size + 2;
+	const int right_start = left_start + edge_size + 2 + (edge_size & 1);
+	const int vertices = join ? right_start + edge_size : middle_size;
+	colors.resize(vertices);
+	points.resize(vertices);
 
 	Vector2 *points_ptr = points.ptrw();
 	Color *colors_ptr = colors.ptrw();
@@ -1063,12 +1072,6 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 		}
 		Color color2 = Color(1, 1, 1, 0);
 
-		Item::CommandPolygon *pline_left = canvas_item->alloc_command<Item::CommandPolygon>();
-		ERR_FAIL_NULL(pline_left);
-
-		Item::CommandPolygon *pline_right = canvas_item->alloc_command<Item::CommandPolygon>();
-		ERR_FAIL_NULL(pline_right);
-
 		PackedColorArray colors_left;
 		PackedVector2Array points_left;
 
@@ -1077,17 +1080,17 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 
 		// 2+2 additional vertices for begin+end corners.
 		// 1 additional vertex to swap the orientation of the triangles within the end corner's quad.
-		colors_left.resize(polyline_point_count + (loop ? 0 : 5));
-		points_left.resize(polyline_point_count + (loop ? 0 : 5));
+		if (!join) {
+			colors_left.resize(edge_size);
+			points_left.resize(edge_size);
+			colors_right.resize(edge_size);
+			points_right.resize(edge_size);
+		}
 
-		colors_right.resize(polyline_point_count + (loop ? 0 : 5));
-		points_right.resize(polyline_point_count + (loop ? 0 : 5));
-
-		Color *colors_left_ptr = colors_left.ptrw();
-		Vector2 *points_left_ptr = points_left.ptrw();
-
-		Vector2 *points_right_ptr = points_right.ptrw();
-		Color *colors_right_ptr = colors_right.ptrw();
+		Color *colors_left_ptr = join ? colors_ptr + left_start : colors_left.ptrw();
+		Vector2 *points_left_ptr = join ? points_ptr + left_start : points_left.ptrw();
+		Vector2 *points_right_ptr = join ? points_ptr + right_start : points_right.ptrw();
+		Color *colors_right_ptr = join ? colors_ptr + right_start : colors_right.ptrw();
 
 		Vector2 prev_segment_dir;
 		for (int i = 0; i < point_count; i++) {
@@ -1194,11 +1197,30 @@ void RendererCanvasCull::canvas_item_add_polyline(RID p_item, const Vector<Point
 			prev_segment_dir = segment_dir;
 		}
 
-		pline_left->primitive = RSE::PRIMITIVE_TRIANGLE_STRIP;
-		pline_left->polygon.create(indices, points_left, colors_left);
+		if (join) {
+			// Duplicate endpoints for zero-area triangles. Start each strip
+			// on an even vertex to preserve winding, also for open lines.
+			auto bridge = [&](int p_end, int p_next) {
+				points_ptr[p_end] = points_ptr[p_end - 1];
+				colors_ptr[p_end] = colors_ptr[p_end - 1];
+				for (int k = p_end + 1; k < p_next; k++) {
+					points_ptr[k] = points_ptr[p_next];
+					colors_ptr[k] = colors_ptr[p_next];
+				}
+			};
+			bridge(middle_size, left_start);
+			bridge(left_start + edge_size, right_start);
+		} else {
+			Item::CommandPolygon *pline_left = canvas_item->alloc_command<Item::CommandPolygon>();
+			ERR_FAIL_NULL(pline_left);
+			pline_left->primitive = RSE::PRIMITIVE_TRIANGLE_STRIP;
+			pline_left->polygon.create(indices, points_left, colors_left);
 
-		pline_right->primitive = RSE::PRIMITIVE_TRIANGLE_STRIP;
-		pline_right->polygon.create(indices, points_right, colors_right);
+			Item::CommandPolygon *pline_right = canvas_item->alloc_command<Item::CommandPolygon>();
+			ERR_FAIL_NULL(pline_right);
+			pline_right->primitive = RSE::PRIMITIVE_TRIANGLE_STRIP;
+			pline_right->polygon.create(indices, points_right, colors_right);
+		}
 	} else {
 		// Makes a single triangle strip for drawing the line.
 
@@ -2824,6 +2846,7 @@ void RendererCanvasCull::InterpolationData::notify_free_canvas_light_occluder(RI
 }
 
 RendererCanvasCull::RendererCanvasCull() {
+	join_outlines = OS::get_singleton()->get_cmdline_user_args().find("--join-outlines") != nullptr;
 	_canvas_cull_singleton = this;
 
 	z_list = (RendererCanvasRender::Item **)memalloc(z_range * sizeof(RendererCanvasRender::Item *));

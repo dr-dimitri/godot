@@ -123,6 +123,7 @@ public:
 	void ssao_set_quality(RSE::EnvironmentSSAOQuality p_quality, bool p_half_size, float p_adaptive_target, int p_blur_passes, float p_fadeout_from, float p_fadeout_to);
 
 	struct SSAORenderBuffers {
+		bool compact = false;
 		bool half_size = false;
 		int buffer_width;
 		int buffer_height;
@@ -181,6 +182,8 @@ private:
 	/* Settings */
 
 	RSE::EnvironmentSSAOQuality ssao_quality = RSE::ENV_SSAO_QUALITY_MEDIUM;
+	bool compact_ssao_supported = false;
+	bool profile_ssao = false;
 	bool ssao_half_size = false;
 	float ssao_adaptive_target = 0.5;
 	int ssao_blur_passes = 2;
@@ -355,6 +358,7 @@ private:
 		SSAO_INTERLEAVE,
 		SSAO_INTERLEAVE_SMART,
 		SSAO_INTERLEAVE_HALF,
+		SSAO_INTERLEAVE_COMPACT,
 		SSAO_MAX
 	};
 

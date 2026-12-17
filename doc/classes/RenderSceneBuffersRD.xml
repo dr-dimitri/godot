@@ -230,5 +230,16 @@
 				Returns [code]true[/code] if a cached texture exists for this name.
 			</description>
 		</method>
+		<method name="request_frame_options" experimental="Only available in the Redoubt renderer experiment.">
+			<return type="void" />
+			<param index="0" name="size" type="Vector2i" />
+			<param index="1" name="scissor" type="Rect2i" />
+			<param index="2" name="compact_ssao" type="bool" />
+			<description>
+				Requests options for this frame from a pre-opaque [CompositorEffect] on Forward+. The request expires before the next pre-opaque callback. [param size] must match both internal and target sizes. Use an empty [param scissor] for full coverage.
+				With a depth prepass, [param scissor] limits only opaque color rendering. The caller must guarantee opaque coverage of all excluded pixels, including margins for post-processing. Projection, depth, normals and shadows are unchanged.
+				With low-quality half-size SSAO, [param compact_ssao] allows the final AO texture to store the layer averages as R16F at layer resolution. Consumers must sample it using normalized coordinates and linear clamp filtering. Leave this off if another pass requires a full-size AO texture.
+			</description>
+		</method>
 	</methods>
 </class>

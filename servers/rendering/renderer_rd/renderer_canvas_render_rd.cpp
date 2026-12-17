@@ -36,6 +36,7 @@
 #include "core/math/math_defs.h"
 #include "core/math/math_funcs.h"
 #include "core/math/transform_interpolator.h"
+#include "core/os/os.h"
 #include "core/templates/fixed_vector.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -1727,6 +1728,7 @@ void RendererCanvasRenderRD::update() {
 }
 
 RendererCanvasRenderRD::RendererCanvasRenderRD() {
+	profile_canvas = OS::get_singleton()->get_cmdline_user_args().find("--canvas-profile") != nullptr;
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 
@@ -2185,6 +2187,7 @@ uint32_t RendererCanvasRenderRD::get_pipeline_compilations(RSE::PipelineSource p
 }
 
 void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target, int p_item_count, const Transform2D &p_canvas_transform_inverse, Light *p_lights, bool &r_sdf_used, bool p_to_backbuffer, RenderingServerTypes::RenderInfo *r_render_info) {
+	const uint64_t record_start = profile_canvas ? OS::get_singleton()->get_ticks_usec() : 0;
 	// Record batches
 	{
 		RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
@@ -2254,6 +2257,7 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
 		}
 	}
 
+	const uint64_t record_end = profile_canvas ? OS::get_singleton()->get_ticks_usec() : 0;
 	if (state.canvas_instance_batches.is_empty()) {
 		// Nothing to render, just return.
 		return;
@@ -2301,6 +2305,7 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
 	Item *current_clip = nullptr;
 	state.current_batch_uniform_set = RID();
 
+	const uint64_t render_start = profile_canvas ? OS::get_singleton()->get_ticks_usec() : 0;
 	for (uint32_t i = 0; i <= state.current_batch_index; i++) {
 		Batch *current_batch = &state.canvas_instance_batches[i];
 		// Skipping when there is no instances.
@@ -2333,6 +2338,46 @@ void RendererCanvasRenderRD::_render_batch_items(RenderTarget p_to_render_target
 		}
 
 		_render_batch(draw_list, shader_data, fb_format, p_lights, current_batch, r_render_info);
+	}
+
+	if (profile_canvas) {
+		const uint64_t render_end = OS::get_singleton()->get_ticks_usec();
+		// Classify each non-empty batch once, outside both timed loops.
+		// Adjacent polygons are only an upper bound on merge opportunities.
+		int first = 0, clip = 0, material = 0, lighting = 0, polygon = 0, type = 0;
+		int texture = 0, blend = 0, other = 0, adjacent = 0;
+		const Batch *prev = nullptr;
+		for (const Batch &batch : state.canvas_instance_batches) {
+			if (!batch.instance_count) {
+				continue;
+			}
+			if (!prev) {
+				first++;
+			} else if (batch.clip != prev->clip) {
+				clip++;
+			} else if (batch.material != prev->material) {
+				material++;
+			} else if (batch.use_lighting != prev->use_lighting) {
+				lighting++;
+			} else if (batch.command_type == Item::Command::TYPE_POLYGON) {
+				polygon++;
+				if (prev->command_type == batch.command_type && batch.tex_info == prev->tex_info &&
+						batch.render_primitive == prev->render_primitive && batch.shader_variant == prev->shader_variant) {
+					adjacent++;
+				}
+			} else if (batch.command_type != prev->command_type) {
+				type++;
+			} else if (batch.tex_info != prev->tex_info) {
+				texture++;
+			} else if (batch.has_blend != prev->has_blend || batch.use_lcd != prev->use_lcd || batch.use_msdf != prev->use_msdf) {
+				blend++;
+			} else {
+				other++;
+			}
+			prev = &batch;
+		}
+		print_line("CANVAS_RD", Engine::get_singleton()->get_frames_drawn(), record_end - record_start, render_end - render_start,
+				first, clip, material, lighting, polygon, type, texture, blend, other, adjacent);
 	}
 
 	RD::get_singleton()->draw_list_end();

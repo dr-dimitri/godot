@@ -48,6 +48,20 @@ RenderSceneBuffersRD::~RenderSceneBuffersRD() {
 	RendererRD::MaterialStorage::get_singleton()->samplers_rd_free(samplers);
 }
 
+void RenderSceneBuffersRD::request_frame_options(const Size2i &p_size, const Rect2i &p_scissor, bool p_compact_ssao) {
+	reset_frame_options();
+	if (p_size != target_size || p_size != internal_size || view_count != 1 || render_target.is_null() ||
+			RendererRD::TextureStorage::get_singleton()->render_target_get_override_color(render_target).is_valid()) {
+		return;
+	}
+
+	compact_ssao = p_compact_ssao;
+	if (p_scissor.has_area() && p_scissor.position.x >= 0 && p_scissor.position.y >= 0 &&
+			p_scissor.size.x <= internal_size.x - p_scissor.position.x && p_scissor.size.y <= internal_size.y - p_scissor.position.y) {
+		opaque_scissor = p_scissor;
+	}
+}
+
 void RenderSceneBuffersRD::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("has_texture", "context", "name"), &RenderSceneBuffersRD::has_texture);
 	ClassDB::bind_method(D_METHOD("create_texture", "context", "name", "data_format", "usage_bits", "texture_samples", "size", "layers", "mipmaps", "unique", "discardable"), &RenderSceneBuffersRD::create_texture);
@@ -72,6 +86,7 @@ void RenderSceneBuffersRD::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_render_target"), &RenderSceneBuffersRD::get_render_target);
 	ClassDB::bind_method(D_METHOD("get_view_count"), &RenderSceneBuffersRD::get_view_count);
 	ClassDB::bind_method(D_METHOD("get_internal_size"), &RenderSceneBuffersRD::get_internal_size);
+	ClassDB::bind_method(D_METHOD("request_frame_options", "size", "scissor", "compact_ssao"), &RenderSceneBuffersRD::request_frame_options);
 	ClassDB::bind_method(D_METHOD("get_target_size"), &RenderSceneBuffersRD::get_target_size);
 	ClassDB::bind_method(D_METHOD("get_scaling_3d_mode"), &RenderSceneBuffersRD::get_scaling_3d_mode);
 	ClassDB::bind_method(D_METHOD("get_fsr_sharpness"), &RenderSceneBuffersRD::get_fsr_sharpness);

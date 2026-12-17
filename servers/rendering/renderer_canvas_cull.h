@@ -38,6 +38,7 @@
 #include "servers/rendering/rendering_server_types.h"
 
 class RendererCanvasCull {
+	bool join_outlines = false;
 	static void _dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker);
 	static void _dependency_deleted(const RID &p_dependency, DependencyTracker *p_tracker);
 
